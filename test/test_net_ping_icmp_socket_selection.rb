@@ -40,7 +40,7 @@ class TC_PingICMPSocketSelection < Test::Unit::TestCase
     icmp_header = [0, 0, 0, 4321, 7].pack('C2 n3')
     data = ip_header + icmp_header
 
-    type, ping_id, seq = Net::Ping::ICMP.parse_reply(data, dgram: false)
+    type, ping_id, seq = Net::Ping::ICMP.parse_reply(data, header_stripped: false)
 
     assert_equal(0, type)     # ICMP_ECHOREPLY
     assert_equal(4321, ping_id)
@@ -50,7 +50,7 @@ class TC_PingICMPSocketSelection < Test::Unit::TestCase
   test "parse_reply reads a DGRAM echo reply (no IP header prefix)" do
     icmp_header = [0, 0, 0, 4321, 7].pack('C2 n3')
 
-    type, ping_id, seq = Net::Ping::ICMP.parse_reply(icmp_header, dgram: true)
+    type, ping_id, seq = Net::Ping::ICMP.parse_reply(icmp_header, header_stripped: true)
 
     assert_equal(0, type)
     assert_equal(4321, ping_id)
@@ -70,7 +70,7 @@ class TC_PingICMPSocketSelection < Test::Unit::TestCase
     data << [4321, 7].pack('n2')
     data << "\x00" * 4
 
-    type, ping_id, seq = Net::Ping::ICMP.parse_reply(data, dgram: false)
+    type, ping_id, seq = Net::Ping::ICMP.parse_reply(data, header_stripped: false)
 
     assert_equal(3, type)
     assert_equal(4321, ping_id)
@@ -88,7 +88,7 @@ class TC_PingICMPSocketSelection < Test::Unit::TestCase
     data << [4321, 7].pack('n2')
     data << "\x00" * 4
 
-    type, ping_id, seq = Net::Ping::ICMP.parse_reply(data, dgram: true)
+    type, ping_id, seq = Net::Ping::ICMP.parse_reply(data, header_stripped: true)
 
     assert_equal(3, type)
     assert_equal(4321, ping_id)
@@ -96,10 +96,118 @@ class TC_PingICMPSocketSelection < Test::Unit::TestCase
   end
 
   test "parse_reply returns nil id/seq when the reply is too short" do
-    type, ping_id, seq = Net::Ping::ICMP.parse_reply("\x00" * 21, dgram: false)
+    type, ping_id, seq = Net::Ping::ICMP.parse_reply("\x00" * 21, header_stripped: false)
 
     assert_equal(0, type)
     assert_nil(ping_id)
     assert_nil(seq)
+  end
+
+  class FakeMacICMP < Net::Ping::ICMP
+    def self.host_platform(*); :macos; end
+    def self.privileged_for_raw?(*); false; end
+  end
+
+  class FakeLinuxICMP < Net::Ping::ICMP
+    def self.host_platform(*); :linux; end
+    def self.privileged_for_raw?(*); false; end
+  end
+
+  class FakeUnprivilegedOtherUnixICMP < Net::Ping::ICMP
+    def self.host_platform(*); :other; end
+    def self.privileged_for_raw?(*); false; end
+  end
+
+  class FakePrivilegedOtherUnixICMP < Net::Ping::ICMP
+    def self.host_platform(*); :other; end
+    def self.privileged_for_raw?(*); true; end
+  end
+
+  test "initialize does not require privilege on macos" do
+    assert_nothing_raised{ FakeMacICMP.new('127.0.0.1') }
+  end
+
+  test "initialize does not require privilege on linux" do
+    assert_nothing_raised{ FakeLinuxICMP.new('127.0.0.1') }
+  end
+
+  test "initialize raises without privilege on other unix platforms" do
+    assert_raise(StandardError){ FakeUnprivilegedOtherUnixICMP.new('127.0.0.1') }
+  end
+
+  test "initialize succeeds with privilege on other unix platforms" do
+    assert_nothing_raised{ FakePrivilegedOtherUnixICMP.new('127.0.0.1') }
+  end
+
+  test "create_socket uses DGRAM on macos but reports RAW-style framing" do
+    icmp = Net::Ping::ICMP.allocate
+    factory = ->(type){ type }
+
+    socket, header_stripped = icmp.send(
+      :create_socket, platform: :macos, privileged: false, socket_factory: factory
+    )
+
+    assert_equal(Socket::SOCK_DGRAM, socket)
+    # A real SOCK_DGRAM socket is opened, but its wire framing matches RAW
+    # (IP header not stripped, ICMP id not remapped by the kernel).
+    assert_false(header_stripped)
+  end
+
+  test "create_socket uses DGRAM on linux when it succeeds" do
+    icmp = Net::Ping::ICMP.allocate
+    factory = ->(type){ type }
+
+    socket, header_stripped = icmp.send(
+      :create_socket, platform: :linux, privileged: false, socket_factory: factory
+    )
+
+    assert_equal(Socket::SOCK_DGRAM, socket)
+    assert_true(header_stripped)
+  end
+
+  test "create_socket falls back to RAW on linux when DGRAM fails and privileged" do
+    icmp = Net::Ping::ICMP.allocate
+    factory = ->(type){ raise Errno::EACCES if type == Socket::SOCK_DGRAM; type }
+
+    socket, header_stripped = icmp.send(
+      :create_socket, platform: :linux, privileged: true, socket_factory: factory
+    )
+
+    assert_equal(Socket::SOCK_RAW, socket)
+    assert_false(header_stripped)
+  end
+
+  test "create_socket raises on linux when DGRAM fails and unprivileged" do
+    icmp = Net::Ping::ICMP.allocate
+    factory = ->(type){ raise Errno::EACCES if type == Socket::SOCK_DGRAM; type }
+
+    error = assert_raise(StandardError) do
+      icmp.send(:create_socket, platform: :linux, privileged: false, socket_factory: factory)
+    end
+    assert_match(/ping_group_range/, error.message)
+  end
+
+  test "create_socket uses RAW on windows" do
+    icmp = Net::Ping::ICMP.allocate
+    factory = ->(type){ type }
+
+    socket, header_stripped = icmp.send(
+      :create_socket, platform: :windows, privileged: true, socket_factory: factory
+    )
+
+    assert_equal(Socket::SOCK_RAW, socket)
+    assert_false(header_stripped)
+  end
+
+  test "create_socket uses RAW on other unix platforms" do
+    icmp = Net::Ping::ICMP.allocate
+    factory = ->(type){ type }
+
+    socket, header_stripped = icmp.send(
+      :create_socket, platform: :other, privileged: true, socket_factory: factory
+    )
+
+    assert_equal(Socket::SOCK_RAW, socket)
+    assert_false(header_stripped)
   end
 end
