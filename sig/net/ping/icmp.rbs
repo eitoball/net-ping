@@ -1,11 +1,23 @@
 module Net
   class Ping
     class ICMP < Ping
+      type platform = :windows | :macos | :linux | :other
+
+      interface _SocketFactory
+        def call: (Integer type) -> Socket
+      end
+
       ICMP_ECHOREPLY: Integer
 
       ICMP_ECHO: Integer
 
       ICMP_SUBCODE: Integer
+
+      def self.host_platform: (?String host_os, ?bool windows) -> platform
+
+      def self.privileged_for_raw?: (?euid: Integer) -> bool
+
+      def self.parse_reply: (String data, ?header_stripped: bool) -> [Integer, Integer?, Integer?]
 
       attr_reader data_size: Integer
 
@@ -23,6 +35,11 @@ module Net
       private
 
       def checksum: (String msg) -> Integer
+
+      # Returns the socket and whether replies arrive without the IPv4 header.
+      def create_socket: (?platform: platform, ?privileged: bool?, ?socket_factory: _SocketFactory) -> [Socket, bool]
+
+      def new_icmp_socket: (Integer type) -> Socket
     end
   end
 end
