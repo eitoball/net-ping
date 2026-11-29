@@ -13,7 +13,7 @@ module Net
 
       def bind: (String host, ?Integer port) -> Integer
 
-      def ping: (?String? host) -> (Float | false | nil)
+      def ping: (?String? host) -> (Float | false)
 
       # Always raises NoMethodError: `undef_method :port=` in lib/net/ping/icmp.rb
       # removes the writer inherited from Ping. RBS has no syntax to un-declare an
@@ -23,6 +23,10 @@ module Net
       private
 
       def checksum: (String msg) -> Integer
+
+      def new_icmp_socket: (Integer type) -> Socket
+
+      def resolve_ipv4: (String host) -> String
     end
   end
 end

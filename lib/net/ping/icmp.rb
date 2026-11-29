@@ -88,55 +88,45 @@ module Net
       @bind_port = port
     end
 
-    # Pings the +host+ specified in this method or in the constructor.  If a
-    # host was not specified either here or in the constructor, an
-    # ArgumentError is raised.
+    # Pings the +host+ specified in this method or in the constructor.
+    # Returns the duration on success, and false otherwise; the reason for
+    # a failure is stored in +exception+. If a host was not specified
+    # either here or in the constructor, an ArgumentError is raised.
+    # Exceptions outside StandardError, such as Interrupt, propagate.
     #
     def ping(host = @host)
       super(host)
-      bool = false
-
-      socket = Socket.new(
-        Socket::PF_INET,
-        Socket::SOCK_RAW,
-        Socket::IPPROTO_ICMP
-      )
-
-      if @bind_host
-        saddr = Socket.pack_sockaddr_in(@bind_port, @bind_host)
-        socket.bind(saddr)
-      end
-
-      @seq = (@seq + 1) % 65536
-      pstring = 'C2 n3 A' << @data_size.to_s
-      timeout = @timeout
-
-      checksum = 0
-      msg = [ICMP_ECHO, ICMP_SUBCODE, checksum, @ping_id, @seq, @data].pack(pstring)
-
-      checksum = checksum(msg)
-      msg = [ICMP_ECHO, ICMP_SUBCODE, checksum, @ping_id, @seq, @data].pack(pstring)
+      socket = nil
+      success = false
+      start_time = nil
 
       begin
-        saddr = Socket.pack_sockaddr_in(0, host)
-      rescue Exception
-        socket.close unless socket.closed?
-        return bool
-      end
+        saddr = resolve_ipv4(host)
+        socket = new_icmp_socket(Socket::SOCK_RAW)
 
-      start_time = Time.now
+        if @bind_host
+          socket.bind(Socket.pack_sockaddr_in(@bind_port, @bind_host))
+        end
 
-      socket.send(msg, 0, saddr) # Send the message
+        @seq = (@seq + 1) % 65536
+        pstring = 'C2 n3 A' << @data_size.to_s
+        timeout = @timeout
 
-      begin
+        checksum = 0
+        msg = [ICMP_ECHO, ICMP_SUBCODE, checksum, @ping_id, @seq, @data].pack(pstring)
+
+        checksum = checksum(msg)
+        msg = [ICMP_ECHO, ICMP_SUBCODE, checksum, @ping_id, @seq, @data].pack(pstring)
+
+        start_time = Time.now
+
+        socket.send(msg, 0, saddr) # Send the message
+
         Timeout.timeout(@timeout){
           while true
             io_array = select([socket], nil, nil, timeout)
 
-            if io_array.nil? || io_array[0].empty?
-              raise Timeout::Error if io_array.nil?
-              return false
-            end
+            raise Timeout::Error if io_array.nil? || io_array[0].empty?
 
             ping_id = nil
             seq = nil
@@ -156,22 +146,35 @@ module Net
             end
 
             if ping_id == @ping_id && seq == @seq && type == ICMP_ECHOREPLY
-              bool = true
+              success = true
               break
             end
           end
         }
-      rescue Exception => err
+      rescue StandardError, NotImplementedError => err
         @exception = err
       ensure
-        socket.close if socket
+        socket.close if socket && !socket.closed?
       end
 
       # There is no duration if the ping failed
-      @duration = Time.now - start_time if bool
+      success ? (@duration = Time.now - start_time) : false
     end
 
     private
+
+    # Opens the ICMP socket. This is the only place a socket is created.
+    #
+    def new_icmp_socket(type)
+      Socket.new(Socket::PF_INET, type, Socket::IPPROTO_ICMP)
+    end
+
+    # Returns a packed sockaddr_in, with port 0, for the first IPv4 address
+    # of +host+. Raises SocketError if the name does not resolve.
+    #
+    def resolve_ipv4(host)
+      Addrinfo.getaddrinfo(host, nil, Socket::AF_INET).first.to_sockaddr
+    end
 
     # Perform a checksum on the message.  This is the sum of all the short
     # words and it folds the high order bits into the low order bits.

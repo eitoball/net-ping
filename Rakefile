@@ -158,7 +158,7 @@ namespace 'test' do
   Rake::TestTask.new('icmp') do |t|
      t.warning = true
      t.verbose = true
-     t.test_files = FileList['test/test_net_ping_icmp.rb']
+     t.test_files = FileList['test/test_net_ping_icmp_unit.rb', 'test/test_net_ping_icmp.rb']
   end
 
   Rake::TestTask.new('tcp') do |t|
