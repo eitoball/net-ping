@@ -103,8 +103,9 @@ class TC_PingICMP < Test::Unit::TestCase
 
   test "icmp ping fails if host is invalid" do
     omit_if(@@jruby)
-    assert_false(Net::Ping::ICMP.new('bogus').ping?)
-    assert_false(Net::Ping::ICMP.new('http://www.asdfhjklasdfhlkj.com').ping?)
+    icmp = Net::Ping::ICMP.new('nonexistent.invalid')
+    assert_same(false, icmp.ping)
+    assert_kind_of(SocketError, icmp.exception)
   end
 
   test "bind method basic functionality" do
@@ -150,7 +151,7 @@ class TC_PingICMP < Test::Unit::TestCase
   test "timeout works as expected" do
     omit_if(@@jruby)
     icmp = Net::Ping::ICMP.new('8.8.8.8', nil, 0.000001)
-    assert_false(icmp.ping?)
+    assert_same(false, icmp.ping)
     assert_kind_of(Timeout::Error, icmp.exception)
   end
 
